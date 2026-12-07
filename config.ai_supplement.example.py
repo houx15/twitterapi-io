@@ -1,9 +1,10 @@
 """
 Supplementary V2 crawl for the AI-attitudes paper (see ai_keywords.py).
 
-Searches the V2-added keywords, excludes every V1 keyword, and starts each date's window
-where the V1 crawl's window started, so every returned tweet is one the V1 crawl could
-not have returned.
+Searches the V2-added keywords, excludes the V1 keywords that co-occur with them, and
+starts each date's window where the V1 crawl's window started, so (apart from ~88
+tweets over all dates, removed by id dedup) every returned tweet is one the V1 crawl
+did not return.
 
 Setup on google-server:
     cp config.ai_supplement.example.py configs/ai_supplement.date.py
@@ -13,8 +14,9 @@ Setup on google-server:
 """
 
 import json
+import sys
 
-from ai_keywords import ADDED_V2, KEYWORDS_V1
+from ai_keywords import QUERY_EXCLUDE_V2, QUERY_WORDS_V2
 from config import API_KEY, API_URL  # reuse the main config's key; never copy it here
 
 TWEETS_PER_DATE = 10000
@@ -27,8 +29,8 @@ LOG_FILE = f"{BASE_FOLDER}/tweet_crawler.log"
 DATA_DIR = f"{BASE_FOLDER}/tweet_data"
 TEST_OUTPUT_FILE = f"{BASE_FOLDER}/test.jsonl"
 
-KEYWORDS = ADDED_V2
-EXCLUDE_KEYWORDS = KEYWORDS_V1
+KEYWORDS = QUERY_WORDS_V2
+EXCLUDE_KEYWORDS = QUERY_EXCLUDE_V2
 with open(f"{BASE_FOLDER}/since_times.json") as f:
     SINCE_TIMES = json.load(f)
 
@@ -39,3 +41,20 @@ TARGET_DAYS = [1, 10, 20]
 LANGUAGE = "en"
 QUERY_TYPE = "Latest"
 REQUEST_DELAY = 0.01
+
+# twitterapi.io returns 400 for queries over 512 characters; check before spending calls
+MAX_QUERY_LENGTH = 512
+
+
+def _check_query_lengths():
+    from date_tweet_crawler import build_query
+
+    this = sys.modules[__name__]
+    for date in SINCE_TIMES:
+        for max_id in (None, "9" * 19):
+            n = len(build_query(KEYWORDS, date, this, max_id=max_id))
+            if n > MAX_QUERY_LENGTH:
+                raise ValueError(f"query for {date} is {n} chars > {MAX_QUERY_LENGTH}")
+
+
+_check_query_lengths()

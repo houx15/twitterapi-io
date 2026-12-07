@@ -83,3 +83,25 @@ ADDED_V2 = NEVER_CRAWLED_V1 + [
 DROPPED_V2 = ["genAI", "Gemini"]
 
 KEYWORDS_V2 = [kw for kw in KEYWORDS_V1 if kw not in DROPPED_V2] + ADDED_V2
+
+# twitterapi.io rejects queries over 512 characters. To keep one query per date:
+# 1) words that cannot return anything once V1 is excluded are left out of the query
+#    (they stay in KEYWORDS_V2 for local matching);
+# 2) only the V1 words that actually co-occur with the query words are excluded.
+#    Measured on the V1 crawl (2,924,416 on-date tweets, 2026-12-07): dropping the 10
+#    other exclusions lets back 88 V1 tweets over all 39 dates, removed by id dedup.
+NOT_QUERIED_V2 = {
+    "kimi AI": "contains V1 keyword AI",
+    "Moonshot AI": "contains V1 keyword AI",
+    "Kling AI": "contains V1 keyword AI",
+    "Replika AI": "contains V1 keyword AI",
+    "AI Agent": "contains V1 keyword AI",
+    "Zhipu AI": "contains V1 keyword AI",
+    "Yann LeCun": "subsumed by LeCun",
+}
+QUERY_WORDS_V2 = [kw for kw in ADDED_V2 if kw not in NOT_QUERIED_V2]
+QUERY_EXCLUDE_V2 = [
+    "AI", "artificial intelligence", "AGI", "LLM", "genAI", "OpenAI", "Nvidia", "Mistral",
+    "GPT", "Claude", "Gemini", "Grok", "Deepseek", "Qwen", "Midjourney", "ChatGPT",
+]
+assert set(QUERY_EXCLUDE_V2) <= set(KEYWORDS_V1)
