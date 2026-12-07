@@ -161,10 +161,21 @@ def build_query(
     # Create OR query for all keywords
     keyword_query = " OR ".join([f'"{kw}"' if " " in kw else kw for kw in keywords])
 
+    # Optional (supplementary crawls only; absent in older configs -> query unchanged):
+    # EXCLUDE_KEYWORDS appends -kw terms; SINCE_TIMES maps date -> "YYYY-MM-DD_HH:MM:SS_UTC"
+    # to start the window at a time of day instead of midnight.
+    exclude_keywords = getattr(config, "EXCLUDE_KEYWORDS", None) or []
+    exclude_query = "".join(
+        f' -"{kw}"' if not kw.isalnum() else f" -{kw}" for kw in exclude_keywords
+    )
+    keyword_query = f"({keyword_query}){exclude_query}"
+    since_times = getattr(config, "SINCE_TIMES", None) or {}
+    since_date = since_times.get(date, since_date)
+
     # Add max_id if provided
     if max_id:
-        query = f"({keyword_query}) lang:{language} since:{since_date} max_id:{max_id}"
-    elif until_time_str:
+        query = f"{keyword_query} lang:{language} since:{since_date} max_id:{max_id}"
+    elif until_time_str and date not in since_times:
         # until time str format: "%a %b %d %H:%M:%S +0000 %Y"
         # what should be in the query: since/until:2021-12-31_23:59:59_UTC
         until_str = datetime.strptime(
@@ -173,10 +184,10 @@ def build_query(
         since_str = datetime.strptime(since_date, "%Y-%m-%d").strftime(
             "%Y-%m-%d_%H:%M:%S_UTC"
         )
-        query = f"({keyword_query}) lang:{language} since:{since_str} until:{until_str}"
+        query = f"{keyword_query} lang:{language} since:{since_str} until:{until_str}"
     else:
         query = (
-            f"({keyword_query}) lang:{language} since:{since_date} until:{until_date}"
+            f"{keyword_query} lang:{language} since:{since_date} until:{until_date}"
         )
 
     return query
