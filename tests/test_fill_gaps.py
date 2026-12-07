@@ -235,6 +235,29 @@ def test_a_vanished_tweet_is_tolerated_but_sparse_pages_are_not():
     assert got == in_window(truth)  # still in the data from the crawl file
 
 
+def test_never_returned_crawl_tweets_stop_blocking_after_a_few_passes():
+    # like the real "Se llama ..." / deleted "11.5B LLaMA" tweets: in the crawl file, have a
+    # query word (so they are expected), but the API never returns them again
+    truth = make_truth()
+    hidden = [t for t in truth if datetime(2024, 4, 20, 19, 0) <= fg.parse_time(t) < datetime(2024, 4, 20, 19, 20)][:3]
+    assert len(hidden) == 3
+    api = FakeAPI([t for t in truth if t not in hidden])
+    report, got = run_fill(api, truth)  # crawl already complete, including the hidden ones
+    assert report["unsettled_slices"] == []
+    assert {t["id"] for t in hidden} <= got  # still kept in the data
+
+
+def test_resume_does_not_treat_settled_history_as_free_quiet_passes(tmp_path, monkeypatch):
+    # a resumed run must not count a pass as consistent just because ever_returned is empty
+    truth = make_truth()
+    _setup_run_dir(tmp_path, truth)
+    api = FakeAPI(truth, seed=4, **HOSTILE)
+    monkeypatch.setattr(fg, "make_fetch", lambda: api)
+    fg.run(dates=DATE, base=str(tmp_path))
+    r = json.load(open(tmp_path / "gapfill" / f"report_{DATE}.json"))
+    assert r["tweets_in_window_after"] >= 0.98 * len(in_window(truth))
+
+
 def test_tweet_exactly_on_a_slice_boundary_is_recovered():
     truth = make_truth()
     edge = {"id": str((int(datetime(2024, 4, 20, 12, 0).timestamp() * 1000) << 22) + 999),

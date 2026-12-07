@@ -50,6 +50,7 @@ SUBDIVISIONS = (1, 2, 3)              # pass k walks the hour as SUBDIVISIONS[k 
                                       # sparse response to one query is not repeated by the next)
 PAGE_SIZE = 20
 MISSING_TOLERANCE = 0.05              # a consistent pass may miss max(1, 5%) of expected tweets
+UNRETURNED_AFTER_PASSES = 3           # known tweets never returned in this many passes stop counting
 MAX_ROUNDS = 20                       # simulated 45%-bad API: 10 left slices unsettled, 20 settles all
 MAX_QUERY_LENGTH = 512
 
@@ -169,6 +170,7 @@ def fill_date(
     expected_ids: Optional[Iterable[str]] = None,
     missing_tolerance: float = MISSING_TOLERANCE,
     checkpoint: Optional[Callable[[Dict], None]] = None,
+    returned_ids: Optional[Iterable[str]] = None,
     quiet: Optional[Dict[str, int]] = None,
     passes: Optional[Dict[str, int]] = None,
     quiet_passes: int = QUIET_PASSES,
@@ -194,6 +196,7 @@ def fill_date(
     """
     known: Dict[str, datetime] = dict(existing)
     expected = set(existing if expected_ids is None else expected_ids)
+    ever_returned: set = set(returned_ids or ())  # ids some fill query has returned (any run)
     quiet = dict(quiet or {})
     passes = dict(passes or {})
     slices = make_slices(window_start, window_end)
@@ -233,6 +236,11 @@ def fill_date(
         for a, b in open_slices:
             key = qtime(a)
             expected_here = {i for i, t in known.items() if a <= t < b and i in expected}
+            if passes.get(key, 0) >= UNRETURNED_AFTER_PASSES:
+                # after that many passes, a known tweet no fill query has ever returned is
+                # one the query cannot return (deleted, other language, ...): it stays in
+                # the data but no longer decides consistency
+                expected_here &= ever_returned
             n_sub = SUBDIVISIONS[passes.get(key, 0) % len(SUBDIVISIONS)]
             passes[key] = passes.get(key, 0) + 1
             found: Dict[str, Tweet] = {}
@@ -247,6 +255,7 @@ def fill_date(
                 known[i] = parse_time(found[i])
             added += len(new_ids)
             expected |= set(found)
+            ever_returned |= set(found)
             missing = len(expected_here - set(found))
             consistent = missing <= max(1, int(missing_tolerance * len(expected_here)))
             inconsistent += not consistent
@@ -421,7 +430,7 @@ def run(dates: Optional[str] = None, dry_run: bool = False, base: str = BASE):
         report = fill_date(
             fetch, base_query_for(date), window_start, window_end, in_window,
             sink=sink, quiet=quiet, passes=prev.get("passes", {}), expected_ids=expected,
-            checkpoint=save,
+            checkpoint=save, returned_ids=set(read_tweet_times([fill_file], date)),
         )
         report = save(report, final=True)
         print(
