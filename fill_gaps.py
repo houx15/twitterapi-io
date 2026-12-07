@@ -168,6 +168,7 @@ def fill_date(
     sink: Optional[Callable[[List[Tweet]], None]] = None,
     expected_ids: Optional[Iterable[str]] = None,
     missing_tolerance: float = MISSING_TOLERANCE,
+    checkpoint: Optional[Callable[[Dict], None]] = None,
     quiet: Optional[Dict[str, int]] = None,
     passes: Optional[Dict[str, int]] = None,
     quiet_passes: int = QUIET_PASSES,
@@ -214,6 +215,19 @@ def fill_date(
 
     calls = added = rounds = inconsistent = 0
     open_slices = [s for s in slices if is_open(s)]
+
+    def summary(complete: bool) -> Dict:
+        return {
+            "complete": complete,
+            "slices": len(slices),
+            "rounds": rounds,
+            "calls": calls,
+            "tweets_added": added,
+            "inconsistent_passes": inconsistent,
+            "quiet": dict(quiet),
+            "passes": dict(passes),
+            "unsettled_slices": [(qtime(a), qtime(b)) for a, b in slices if is_open((a, b))],
+        }
     while open_slices and rounds < max_rounds:
         rounds += 1
         for a, b in open_slices:
@@ -241,17 +255,10 @@ def fill_date(
             elif consistent:
                 quiet[key] = quiet.get(key, 0) + 1   # full, consistent pass, nothing new
             # inconsistent and nothing new: no evidence either way, count unchanged
+            if checkpoint:
+                checkpoint(summary(complete=False))
         open_slices = [s for s in slices if is_open(s)]
-    return {
-        "slices": len(slices),
-        "rounds": rounds,
-        "calls": calls,
-        "tweets_added": added,
-        "inconsistent_passes": inconsistent,
-        "quiet": quiet,
-        "passes": passes,
-        "unsettled_slices": [(qtime(a), qtime(b)) for a, b in open_slices],
-    }
+    return summary(complete=True)
 
 
 # ----------------------------------------------------------------------------- IO
@@ -301,7 +308,7 @@ def query_matchable_ids(crawl_file: Path, fill_file: Path) -> set:
     return ids
 
 
-def make_fetch(retries: int = 6, base_delay: float = 2.0) -> Fetch:
+def make_fetch(retries: int = 10, base_delay: float = 2.0, max_delay: float = 120.0) -> Fetch:
     import requests
 
     import config
@@ -319,13 +326,13 @@ def make_fetch(retries: int = 6, base_delay: float = 2.0) -> Fetch:
                 )
             except requests.exceptions.RequestException as e:
                 logger.warning(f"request error {e}, retry {attempt + 1}/{retries}")
-                time.sleep(base_delay * 2 ** attempt)
+                time.sleep(min(max_delay, base_delay * 2 ** attempt))
                 continue
             if r.status_code == 200:
                 return r.json().get("tweets", []) or []
             if r.status_code == 429 or r.status_code >= 500:
                 logger.warning(f"HTTP {r.status_code}, retry {attempt + 1}/{retries}")
-                time.sleep(base_delay * 2 ** attempt)
+                time.sleep(min(max_delay, base_delay * 2 ** attempt))
                 continue
             raise RuntimeError(f"HTTP {r.status_code}: {r.text[:300]}")
         raise RuntimeError(f"gave up after {retries} retries")
@@ -395,20 +402,28 @@ def run(dates: Optional[str] = None, dry_run: bool = False, base: str = BASE):
                 for t in tweets:
                     f.write(json.dumps(t) + "\n")
 
+        def save(report, final=False, path=report_file, prev=prev, before=len(in_window_ids)):
+            report = dict(report)
+            report["date"] = date
+            report["tweets_in_window_before"] = prev.get("tweets_in_window_before", before)
+            report["calls_total"] = prev.get("calls_total", 0) + report["calls"]
+            if final:
+                report["tweets_in_window_after"] = sum(
+                    window_start <= t < window_end
+                    for t in read_tweet_times([crawl_file, fill_file], date).values()
+                )
+            tmp = path.with_suffix(".json.tmp")
+            with open(tmp, "w") as f:
+                json.dump(report, f, indent=2)
+            tmp.replace(path)  # atomic: a crash mid-write never leaves a broken report
+            return report
+
         report = fill_date(
             fetch, base_query_for(date), window_start, window_end, in_window,
             sink=sink, quiet=quiet, passes=prev.get("passes", {}), expected_ids=expected,
+            checkpoint=save,
         )
-        after = {
-            i for i, t in read_tweet_times([crawl_file, fill_file], date).items()
-            if window_start <= t < window_end
-        }
-        report["date"] = date
-        report["tweets_in_window_before"] = prev.get("tweets_in_window_before", len(in_window_ids))
-        report["tweets_in_window_after"] = len(after)
-        report["calls_total"] = prev.get("calls_total", 0) + report["calls"]
-        with open(report_file, "w") as f:
-            json.dump(report, f, indent=2)
+        report = save(report, final=True)
         print(
             f"  -> {report['calls']} calls, +{report['tweets_added']} tweets, "
             f"{len(report['unsettled_slices'])} unsettled, now {report['tweets_in_window_after']} in window"

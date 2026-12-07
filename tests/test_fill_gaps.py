@@ -305,6 +305,50 @@ def test_make_fetch_raises_on_400(monkeypatch):
         fg.make_fetch()("q")
 
 
+def _setup_run_dir(tmp_path, truth):
+    (tmp_path / "tweet_data").mkdir()
+    with open(tmp_path / "tweet_data" / f"tweets_{DATE}.jsonl", "w") as f:
+        for t in crawl_with_holes(truth, HOLES):
+            f.write(json.dumps(t) + "\n")
+    json.dump({DATE: fg.qtime(WS)}, open(tmp_path / "since_times.json", "w"))
+
+
+def test_crash_mid_run_keeps_progress_and_rerun_resumes(tmp_path, monkeypatch):
+    truth = make_truth()
+    _setup_run_dir(tmp_path, truth)
+    api = FakeAPI(truth)
+
+    class Outage(Exception):
+        pass
+
+    def dies_after_40(q):
+        if api.calls >= 40:
+            raise Outage("API down")
+        return api(q)
+
+    monkeypatch.setattr(fg, "make_fetch", lambda: dies_after_40)
+    with pytest.raises(Outage):
+        fg.run(dates=DATE, base=str(tmp_path))
+    partial = json.load(open(tmp_path / "gapfill" / f"report_{DATE}.json"))
+    assert partial["complete"] is False and partial["calls_total"] > 0
+    assert any(v > 0 for v in partial["passes"].values()), "progress must survive the crash"
+
+    fresh = FakeAPI(truth)
+    monkeypatch.setattr(fg, "make_fetch", lambda: api)
+    calls_before = api.calls
+    fg.run(dates=DATE, base=str(tmp_path))
+    final = json.load(open(tmp_path / "gapfill" / f"report_{DATE}.json"))
+    assert final["complete"] is True and final["unsettled_slices"] == []
+    assert final["tweets_in_window_after"] == len(in_window(truth))
+    # resuming must cost less than starting over
+    fresh_dir = tmp_path / "fresh"
+    fresh_dir.mkdir()
+    _setup_run_dir(fresh_dir, truth)
+    monkeypatch.setattr(fg, "make_fetch", lambda: fresh)
+    fg.run(dates=DATE, base=str(fresh_dir))
+    assert api.calls - calls_before < fresh.calls
+
+
 def test_run_dry_run_then_fill_then_resume_with_no_calls(tmp_path, monkeypatch, capsys):
     truth = make_truth()
     (tmp_path / "tweet_data").mkdir()
