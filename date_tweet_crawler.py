@@ -458,7 +458,9 @@ def crawl_tweets_for_date(
 
                 previous_max_id = max_id
 
-                finished_now = calls_made >= max_calls
+                # completed = reached the date's start (max_id stopped advancing); without
+                # it here the state never records finished and crawl20 re-probes the date
+                finished_now = completed or calls_made >= max_calls
 
                 append_tweets(output_file, tweets)
 
