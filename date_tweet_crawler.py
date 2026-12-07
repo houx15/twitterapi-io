@@ -486,6 +486,7 @@ def crawl_tweets_for_date(
 
                 if state is not None:
                     state[date] = {
+                        **state.get(date, {}),
                         "finished": finished_now,
                         "total_tweets": total_written,
                         "calls_made": calls_made,
@@ -520,6 +521,7 @@ def crawl_tweets_for_date(
         "tweets": last_batch,
         "finished": calls_made >= max_calls
         or (completed and reached_window_start(config, date, until_time_str)),
+        "stalled": completed,
         "total_written": total_written,
         "until_time_str": until_time_str,
     }
@@ -615,6 +617,7 @@ def crawl(topic: str = "config"):
             resume_calls = state.get(date, {}).get("calls_made", 0)
             resume_max_id = state.get(date, {}).get("max_id")
             resume_until_time_str = state.get(date, {}).get("until_time_str")
+            prev_empty = state.get(date, {}).get("empty_rounds", 0)
 
             logger.info(
                 f"Starting crawl for {date} (resume from call {resume_calls}, max_id: {resume_max_id})"
@@ -636,12 +639,34 @@ def crawl(topic: str = "config"):
                 until_time_str=resume_until_time_str,
             )
 
+            # A round is "empty" when it stalls without reaching any older tweet
+            # (max_id unchanged). Rounds that end on an HTTP failure don't count.
+            # With MAX_EMPTY_ROUNDS set, that many consecutive empty rounds finish
+            # the date; configs without it keep the original behaviour.
+            max_empty_rounds = getattr(config, "MAX_EMPTY_ROUNDS", None)
+            if max_empty_rounds:
+                if result.get("stalled") and result.get("max_id") == resume_max_id:
+                    empty_rounds = prev_empty + 1
+                elif result.get("stalled"):
+                    empty_rounds = 0
+                else:
+                    empty_rounds = prev_empty
+                state.setdefault(date, {})["empty_rounds"] = empty_rounds
+                if empty_rounds >= max_empty_rounds:
+                    result["finished"] = True
+                    logger.info(
+                        f"{date}: {empty_rounds} consecutive rounds without older tweets, marking finished"
+                    )
+                state[date]["finished"] = result["finished"]
+                save_state(state, config)
+
             # Ensure state is saved even if no batches were processed
             if (
                 date not in state
                 or state[date].get("calls_made") != result["calls_made"]
             ):
                 state[date] = {
+                    **state.get(date, {}),
                     "finished": result["finished"],
                     "total_tweets": result["total_written"],
                     "calls_made": result["calls_made"],

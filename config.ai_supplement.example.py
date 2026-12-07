@@ -42,6 +42,12 @@ LANGUAGE = "en"
 QUERY_TYPE = "Latest"
 REQUEST_DELAY = 0.01
 
+# A date is finished when it reaches the cap, or stalls within WINDOW_START_TOLERANCE_MINUTES
+# of its SINCE_TIMES entry, or stalls MAX_EMPTY_ROUNDS crawl20 rounds in a row without
+# reaching any older tweet (the API's own end signal alone is not trusted).
+WINDOW_START_TOLERANCE_MINUTES = 30
+MAX_EMPTY_ROUNDS = 5
+
 # twitterapi.io returns 400 for queries over 512 characters; check before spending calls
 MAX_QUERY_LENGTH = 512
 
