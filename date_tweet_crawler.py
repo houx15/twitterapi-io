@@ -193,19 +193,50 @@ def build_query(
     return query
 
 
-def reached_window_start(config, date: str, until_time_str: Optional[str]) -> bool:
+class WindowStopTracker:
     """
-    True if the oldest tweet crawled for `date` (until_time_str) is within
-    WINDOW_START_TOLERANCE_MINUTES (default 30) of the date's SINCE_TIMES entry.
-    Always False for configs without SINCE_TIMES (they finish only on the call cap).
+    Decides when a crawl has walked past a date's window start (config.WINDOW_STARTS,
+    date -> "YYYY-MM-DD_HH:MM:SS_UTC"). The API sometimes returns wrong tweets (other
+    dates, out of order) and false empty pages, so no single response is trusted: a
+    response confirms only if every tweet dated on/before the target date is older than
+    the window start AND its newest such tweet is older than the previous confirming
+    response's newest. WINDOW_STOP_CONFIRMATIONS (default 3) consecutive confirmations
+    finish the date; any response with a tweet inside the window resets the count.
+    Tweets dated after the target date are ignored. Empty responses neither count nor
+    reset. Inactive (never done) for configs without WINDOW_STARTS.
     """
-    since = (getattr(config, "SINCE_TIMES", None) or {}).get(date)
-    if not since or not until_time_str:
-        return False
-    since_dt = datetime.strptime(since, "%Y-%m-%d_%H:%M:%S_UTC")
-    oldest_dt = datetime.strptime(until_time_str, "%a %b %d %H:%M:%S +0000 %Y")
-    tolerance = timedelta(minutes=getattr(config, "WINDOW_START_TOLERANCE_MINUTES", 30))
-    return oldest_dt - since_dt <= tolerance
+
+    def __init__(self, config, date: str):
+        start = (getattr(config, "WINDOW_STARTS", None) or {}).get(date)
+        self.window_start = datetime.strptime(start, "%Y-%m-%d_%H:%M:%S_UTC") if start else None
+        self.day_end = datetime.strptime(date, "%Y-%m-%d") + timedelta(days=1)
+        self.needed = getattr(config, "WINDOW_STOP_CONFIRMATIONS", 3)
+        self.confirmations = 0
+        self.last_newest = None
+
+    def update(self, tweets: List[Dict[str, Any]]) -> bool:
+        if self.window_start is None:
+            return False
+        times = []
+        for tweet in tweets:
+            try:
+                t = datetime.strptime(tweet.get("createdAt") or "", "%a %b %d %H:%M:%S +0000 %Y")
+            except ValueError:
+                continue
+            if t < self.day_end:
+                times.append(t)
+        if times:
+            newest = max(times)
+            if newest >= self.window_start:
+                self.confirmations, self.last_newest = 0, None
+            elif self.last_newest is None or newest < self.last_newest:
+                self.confirmations += 1
+                self.last_newest = newest
+        return self.done
+
+    @property
+    def done(self) -> bool:
+        return self.window_start is not None and self.confirmations >= self.needed
 
 
 def load_state(config) -> Dict[str, Any]:
@@ -268,6 +299,7 @@ def crawl_tweets_for_date(
     completed = False
     last_batch: List[Dict[str, Any]] = []
     max_id_retry_count = 0  # 跟踪 max_id 未推进的重试次数
+    window_stop = WindowStopTracker(config, date)
 
     if calls_made >= max_calls:
         return {
@@ -370,6 +402,7 @@ def crawl_tweets_for_date(
                 # Extract tweets
                 tweets = data.get("tweets", [])
                 last_batch = tweets
+                window_stop.update(tweets)
 
                 logger.info(
                     f"Call {calls_made}/{max_calls}: Retrieved {len(tweets)} tweets (total: {total_written})"
@@ -474,11 +507,9 @@ def crawl_tweets_for_date(
                 previous_max_id = max_id
 
                 # The API's own end signals (empty pages, max_id not advancing) are often
-                # false, so a stall alone never finishes a date; only the call cap does,
-                # or, when the config sets SINCE_TIMES, a stall at the window start
-                finished_now = calls_made >= max_calls or (
-                    completed and reached_window_start(config, date, until_time_str)
-                )
+                # false, so a stall never finishes a date; only the call cap does, or (with
+                # WINDOW_STARTS) repeated confirmation that the walk is past the window start
+                finished_now = calls_made >= max_calls or window_stop.done
 
                 append_tweets(output_file, tweets)
 
@@ -495,6 +526,12 @@ def crawl_tweets_for_date(
                     }
                     save_state(state, config)
 
+                if window_stop.done:
+                    logger.info(
+                        f"{date}: {window_stop.confirmations} consecutive responses older than "
+                        f"window start {window_stop.window_start}, finished"
+                    )
+                    break
                 if completed:
                     break
 
@@ -518,8 +555,7 @@ def crawl_tweets_for_date(
         "last_cursor": cursor,
         "max_id": max_id,
         "tweets": last_batch,
-        "finished": calls_made >= max_calls
-        or (completed and reached_window_start(config, date, until_time_str)),
+        "finished": calls_made >= max_calls or window_stop.done,
         "total_written": total_written,
         "until_time_str": until_time_str,
     }
