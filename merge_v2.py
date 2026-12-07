@@ -7,10 +7,10 @@ Per date:
      with convert_to_parquet.extract_tweet_data, kept only if on-date and at/after the V1
      window start (pre-window tweets from the walk past the window are cut here).
   3. Union, deduped by tweet id (V1 copy wins).
-  4. V2 drop rule, applied to every tweet: a tweet is dropped only if the keywords it
-     matches locally are all dropped ones (genAI, Gemini, NVDA). Tweets with no local
-     keyword match are kept: Twitter matched them on something not in `text` (quoted
-     tweet, link, ...), same as in V1.
+  4. V2 drop rule: a tweet is dropped only if every keyword it matches locally is a
+     dropped word for the way it was collected (V1: genAI, Gemini; supplement: also NVDA,
+     see DROPPED_FOR_SOURCE). Tweets with no local keyword match are kept: Twitter
+     matched them on something not in `text` (quoted tweet, link, ...), same as in V1.
 Output: parquet_data_v2/tweets_{date}.parquet with the V1 columns plus `source`
 (v1 / supplement) and `v2_keywords`; merge_report.json with per-date counts.
 
@@ -37,8 +37,17 @@ OUT_DIR = BASE / "parquet_data_v2"
 LOCATION_DIR = BASE / "user_location_filter"
 CREATED_AT_FORMAT = "%a %b %d %H:%M:%S +0000 %Y"
 
-# words that must not keep a tweet on their own: dropped from V1, or planned but not added
-LOCAL_DROPPED = list(k.DROPPED_V2) + list(k.NOT_ADDED_V2)
+# Words that cannot keep a tweet on their own, by why the tweet was collected:
+# - V1 tweets were collected by V1 keywords, so only the V1 words dropped in V2 (genAI,
+#   Gemini) can be a V1 tweet's sole reason. NVDA was never a V1 search term: a V1 tweet
+#   that shows NVDA locally was matched by a V1 keyword we cannot see, and is kept.
+# - Supplementary tweets were collected by the supplementary query, which included NVDA
+#   for its first ~60 calls, so NVDA-only supplementary tweets are dropped.
+DROPPED_FOR_SOURCE = {
+    "v1": list(k.DROPPED_V2),
+    "supplement": list(k.DROPPED_V2) + list(k.NOT_ADDED_V2),
+}
+LOCAL_DROPPED = DROPPED_FOR_SOURCE["supplement"]
 
 
 def _rx(words: Iterable[str]) -> re.Pattern:
@@ -85,8 +94,9 @@ def merge_day(v1: pd.DataFrame, supp: pd.DataFrame, date: str, window_start: dat
     texts = ["" if pd.isna(s) else str(s) for s in merged["text"]]
     v2_kw = [matches(V2_RX, s) for s in texts]
     dropped_kw = [matches(DROPPED_RX, s) for s in texts]
-    drop = pd.Series([not v and bool(d) for v, d in zip(v2_kw, dropped_kw)], index=merged.index, dtype=bool)
     source = merged["source"].tolist()
+    dropped_kw = [[w for w in d if w in DROPPED_FOR_SOURCE[src]] for d, src in zip(dropped_kw, source)]
+    drop = pd.Series([not v and bool(d) for v, d in zip(v2_kw, dropped_kw)], index=merged.index, dtype=bool)
     counts["dropped_only_dropped_words"] = int(drop.sum())
     counts["dropped_by_word"] = {
         w: sum(1 for x, d in zip(drop, dropped_kw) if x and w in d) for w in LOCAL_DROPPED

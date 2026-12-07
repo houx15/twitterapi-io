@@ -46,6 +46,17 @@ def test_drop_rule_only_drops_tweets_matching_only_dropped_words():
     assert c["kept_no_local_keyword"] == 1
 
 
+def test_nvda_only_drops_supplementary_tweets_never_v1():
+    # V1 never searched NVDA: a V1 tweet showing only NVDA was matched by a V1 keyword we
+    # cannot see (quoted tweet, link), so it stays; the same text from the supplement goes
+    v1 = frame([tw(1, "$NVDA earnings beat https://t.co/x")])
+    supp = frame([tw(2, "$NVDA earnings beat", hh=13)])
+    r = m.merge_day(v1, supp, DATE, WS)
+    assert list(r["df"]["id"]) == ["1"]
+    assert r["counts"]["dropped_by_source"] == {"v1": 0, "supplement": 1}
+    assert r["counts"]["dropped_by_word"]["NVDA"] == 1
+
+
 def test_supplement_is_cut_to_date_and_window_and_deduped_against_v1():
     v1 = frame([tw(1, "AI news")])
     supp = frame([
