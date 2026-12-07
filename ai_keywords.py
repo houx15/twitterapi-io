@@ -59,7 +59,12 @@ NEVER_CRAWLED_V1 = [
     "Sam Altman",
 ]
 
-ADDED_V2 = NEVER_CRAWLED_V1 + [
+# NVDA was planned but dropped on both platforms (2026-12-07): mostly stock chatter.
+# It was in the supplementary query for the first ~60 calls; tweets matching only NVDA
+# match no V2 keyword and are removed by local matching.
+NOT_ADDED_V2 = ["NVDA"]
+
+ADDED_V2 = [kw for kw in NEVER_CRAWLED_V1 if kw not in NOT_ADDED_V2] + [
     "Deepmind",
     "kimi AI",
     "Moonshot AI",
