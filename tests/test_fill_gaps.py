@@ -210,6 +210,41 @@ def test_false_empty_responses_alone_cannot_settle_a_slice_with_tweets():
     assert len(got & in_window(truth)) / len(in_window(truth)) >= 0.97
 
 
+def _unreturnable(n=40):
+    """Crawl-file tweets the current query can never return (like NVDA-only tweets)."""
+    return {str(10**17 + i): WS + timedelta(minutes=3 * i) for i in range(n)}
+
+
+def test_unreturnable_crawl_tweets_block_settling_unless_excluded_from_expected():
+    truth = make_truth()
+    existing = {**id_times(crawl_with_holes(truth, HOLES)), **_unreturnable()}
+    stuck = fg.fill_date(FakeAPI(truth), "(x)", WS, WE, existing, max_rounds=4)
+    assert stuck["unsettled_slices"], "known tweets that never come back must block settling"
+    expected = set(existing) - set(_unreturnable())
+    ok = fg.fill_date(FakeAPI(truth), "(x)", WS, WE, existing, expected_ids=expected)
+    assert ok["unsettled_slices"] == []
+
+
+def test_a_vanished_tweet_is_tolerated_but_sparse_pages_are_not():
+    truth = make_truth()
+    gone = next(t for t in truth if datetime(2024, 4, 20, 15, 20) <= fg.parse_time(t))  # outside HOLES
+    assert not any(a <= fg.parse_time(gone) < b for a, b in HOLES)
+    api = FakeAPI([t for t in truth if t["id"] != gone["id"]])  # deleted since the crawl
+    report, got = run_fill(api, crawl_with_holes(truth, HOLES))
+    assert report["unsettled_slices"] == []
+    assert got == in_window(truth)  # still in the data from the crawl file
+
+
+def test_tweet_exactly_on_a_slice_boundary_is_recovered():
+    truth = make_truth()
+    edge = {"id": str((int(datetime(2024, 4, 20, 12, 0).timestamp() * 1000) << 22) + 999),
+            "createdAt": fmt(datetime(2024, 4, 20, 12, 0, 0)), "text": "x"}
+    truth = sorted(truth + [edge], key=lambda t: int(t["id"]))
+    existing = [t for t in truth if t["id"] != edge["id"]]  # crawl missed exactly that tweet
+    report, got = run_fill(FakeAPI(truth), existing)
+    assert edge["id"] in got
+
+
 def test_junk_only_responses_are_never_counted():
     junk = lambda q: [{"id": "5", "createdAt": "Thu Nov 27 09:51:15 +0000 2025"},
                       {"id": "7", "createdAt": "Thu Oct 19 14:28:00 +0000 2023"}]

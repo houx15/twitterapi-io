@@ -49,6 +49,7 @@ SUBDIVISIONS = (1, 2, 3)              # pass k walks the hour as SUBDIVISIONS[k 
                                       # successive passes send different queries (a deterministic
                                       # sparse response to one query is not repeated by the next)
 PAGE_SIZE = 20
+MISSING_TOLERANCE = 0.05              # a consistent pass may miss max(1, 5%) of expected tweets
 MAX_ROUNDS = 20                       # simulated 45%-bad API: 10 left slices unsettled, 20 settles all
 MAX_QUERY_LENGTH = 512
 
@@ -165,6 +166,8 @@ def fill_date(
     window_end: datetime,
     existing: Dict[str, datetime],
     sink: Optional[Callable[[List[Tweet]], None]] = None,
+    expected_ids: Optional[Iterable[str]] = None,
+    missing_tolerance: float = MISSING_TOLERANCE,
     quiet: Optional[Dict[str, int]] = None,
     passes: Optional[Dict[str, int]] = None,
     quiet_passes: int = QUIET_PASSES,
@@ -180,8 +183,16 @@ def fill_date(
     A slice settles after `quiet_passes` quiet passes in a row (`quiet_passes_empty` if
     the slice has no known tweet at all, where consistency cannot be checked).
     `existing` is {tweet id: createdAt}; `quiet` carries progress across runs.
+
+    Consistency is checked against *expected* tweets only: `expected_ids` (default: all
+    existing) plus every tweet a fill query has returned. Callers pass only tweets the
+    current query can return (e.g. not NVDA-only tweets crawled before NVDA was dropped).
+    A pass may miss up to max(1, missing_tolerance * expected) of them, so a few tweets
+    that vanish (deleted since) cannot block a slice forever, while sparse pages (miss
+    about half) and false empties (miss all) still fail the check.
     """
     known: Dict[str, datetime] = dict(existing)
+    expected = set(existing if expected_ids is None else expected_ids)
     quiet = dict(quiet or {})
     passes = dict(passes or {})
     slices = make_slices(window_start, window_end)
@@ -195,8 +206,8 @@ def fill_date(
         return [(edges[i].replace(microsecond=0), edges[i + 1].replace(microsecond=0)) for i in range(n)]
 
     def needed(a, b):
-        has_known = any(a <= t < b for t in known.values())
-        return quiet_passes if has_known else quiet_passes_empty
+        has_expected = any(a <= t < b for i, t in known.items() if i in expected)
+        return quiet_passes if has_expected else quiet_passes_empty
 
     def is_open(s):
         return quiet.get(qtime(s[0]), 0) < needed(*s)
@@ -207,7 +218,7 @@ def fill_date(
         rounds += 1
         for a, b in open_slices:
             key = qtime(a)
-            known_here = {i for i, t in known.items() if a <= t < b}
+            expected_here = {i for i, t in known.items() if a <= t < b and i in expected}
             n_sub = SUBDIVISIONS[passes.get(key, 0) % len(SUBDIVISIONS)]
             passes[key] = passes.get(key, 0) + 1
             found: Dict[str, Tweet] = {}
@@ -221,7 +232,9 @@ def fill_date(
             for i in new_ids:
                 known[i] = parse_time(found[i])
             added += len(new_ids)
-            consistent = known_here <= set(found)
+            expected |= set(found)
+            missing = len(expected_here - set(found))
+            consistent = missing <= max(1, int(missing_tolerance * len(expected_here)))
             inconsistent += not consistent
             if new_ids:
                 quiet[key] = 0                       # still discovering
@@ -257,6 +270,35 @@ def read_tweet_times(paths: Iterable[Path], date: str) -> Dict[str, datetime]:
                 if ts is not None and t.get("id") and ts.strftime("%Y-%m-%d") == date:
                     out[str(t["id"])] = ts
     return out
+
+
+def query_matchable_ids(crawl_file: Path, fill_file: Path) -> set:
+    """
+    Ids the current query can return: everything a fill query returned, plus crawl
+    tweets whose text has a current query word and no excluded word. Excludes e.g.
+    NVDA-only tweets crawled before NVDA was dropped from the query.
+    """
+    import re
+
+    import ai_keywords as k
+
+    def rx(words):
+        parts = [r"\s+".join(re.escape(p) for p in w.split()) for w in words]
+        return re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(parts) + r")(?![A-Za-z0-9])", re.I)
+
+    want, avoid = rx(k.QUERY_WORDS_V2), rx(k.QUERY_EXCLUDE_V2)
+    ids = set()
+    if fill_file.exists():
+        with open(fill_file) as f:
+            ids |= {str(json.loads(line).get("id")) for line in f}
+    if crawl_file.exists():
+        with open(crawl_file) as f:
+            for line in f:
+                t = json.loads(line)
+                text = t.get("text") or ""
+                if want.search(text) and not avoid.search(text):
+                    ids.add(str(t.get("id")))
+    return ids
 
 
 def make_fetch(retries: int = 6, base_delay: float = 2.0) -> Fetch:
@@ -329,12 +371,14 @@ def run(dates: Optional[str] = None, dry_run: bool = False, base: str = BASE):
         id_times = read_tweet_times([crawl_file, fill_file], date)
         in_window = {i: t for i, t in id_times.items() if window_start <= t < window_end}
         in_window_ids = set(in_window)
+        expected = query_matchable_ids(crawl_file, fill_file)
         prev = json.load(open(report_file)) if report_file.exists() else {}
         quiet = prev.get("quiet", {})
         slices = make_slices(window_start, window_end)
 
         def needed(a, b):
-            return QUIET_PASSES if any(a <= t < b for t in in_window.values()) else QUIET_PASSES_EMPTY
+            has = any(a <= t < b for i, t in in_window.items() if i in expected)
+            return QUIET_PASSES if has else QUIET_PASSES_EMPTY
 
         open_slices = [s for s in slices if quiet.get(qtime(s[0]), 0) < needed(*s)]
         holes = find_holes(set(id_times.values()), window_start, window_end)
@@ -353,7 +397,7 @@ def run(dates: Optional[str] = None, dry_run: bool = False, base: str = BASE):
 
         report = fill_date(
             fetch, base_query_for(date), window_start, window_end, in_window,
-            sink=sink, quiet=quiet, passes=prev.get("passes", {}),
+            sink=sink, quiet=quiet, passes=prev.get("passes", {}), expected_ids=expected,
         )
         after = {
             i for i, t in read_tweet_times([crawl_file, fill_file], date).items()
