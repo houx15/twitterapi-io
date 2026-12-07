@@ -193,6 +193,21 @@ def build_query(
     return query
 
 
+def reached_window_start(config, date: str, until_time_str: Optional[str]) -> bool:
+    """
+    True if the oldest tweet crawled for `date` (until_time_str) is within
+    WINDOW_START_TOLERANCE_MINUTES (default 30) of the date's SINCE_TIMES entry.
+    Always False for configs without SINCE_TIMES (they finish only on the call cap).
+    """
+    since = (getattr(config, "SINCE_TIMES", None) or {}).get(date)
+    if not since or not until_time_str:
+        return False
+    since_dt = datetime.strptime(since, "%Y-%m-%d_%H:%M:%S_UTC")
+    oldest_dt = datetime.strptime(until_time_str, "%a %b %d %H:%M:%S +0000 %Y")
+    tolerance = timedelta(minutes=getattr(config, "WINDOW_START_TOLERANCE_MINUTES", 30))
+    return oldest_dt - since_dt <= tolerance
+
+
 def load_state(config) -> Dict[str, Any]:
     """Load the state file to resume crawling."""
     state_path = Path(config.STATE_FILE)
@@ -458,9 +473,12 @@ def crawl_tweets_for_date(
 
                 previous_max_id = max_id
 
-                # completed = reached the date's start (max_id stopped advancing); without
-                # it here the state never records finished and crawl20 re-probes the date
-                finished_now = completed or calls_made >= max_calls
+                # The API's own end signals (empty pages, max_id not advancing) are often
+                # false, so a stall alone never finishes a date; only the call cap does,
+                # or, when the config sets SINCE_TIMES, a stall at the window start
+                finished_now = calls_made >= max_calls or (
+                    completed and reached_window_start(config, date, until_time_str)
+                )
 
                 append_tweets(output_file, tweets)
 
@@ -500,7 +518,8 @@ def crawl_tweets_for_date(
         "last_cursor": cursor,
         "max_id": max_id,
         "tweets": last_batch,
-        "finished": completed or calls_made >= max_calls,
+        "finished": calls_made >= max_calls
+        or (completed and reached_window_start(config, date, until_time_str)),
         "total_written": total_written,
         "until_time_str": until_time_str,
     }
