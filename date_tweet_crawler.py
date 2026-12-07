@@ -33,7 +33,7 @@ import time
 import random
 
 # Retry configuration
-MAX_RETRIES = 3
+MAX_RETRIES = 5
 RETRY_DELAY = 2
 REQUEST_TIMEOUT = 30
 
@@ -309,13 +309,16 @@ def crawl_tweets_for_date(
                         data = response.json()
                         break
                     except requests.exceptions.HTTPError as e:
-                        status = e.response.status_code if e.response else None
+                        # `if e.response` is always False for an error Response (its
+                        # __bool__ is .ok), so compare with None or 429/5xx never retry
+                        status = e.response.status_code if e.response is not None else None
                         if status == 429 or (status and status >= 500):
                             attempt += 1
+                            wait = RETRY_DELAY * 2 ** attempt
                             logger.warning(
-                                f"HTTP error ({status}) for {date}, retry {attempt}/{MAX_RETRIES}"
+                                f"HTTP error ({status}) for {date}, retry {attempt}/{MAX_RETRIES} in {wait}s"
                             )
-                            time.sleep(RETRY_DELAY)
+                            time.sleep(wait)
                             continue
                         logger.error(f"HTTP error for {date}: {e}")
                         break
