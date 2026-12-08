@@ -114,11 +114,20 @@ def steps(f: pd.DataFrame, merge_report: dict = None) -> pd.DataFrame:
     return out
 
 
+_CANON = {w.lower(): w for w in k.KEYWORDS_V2}
+
+
+def canonical(word: str) -> str:
+    """merge_v2 labels a match by its keyword, but re.I also matches Turkish dotless/dotted i
+    ("Aİ", "agı"), whose lowercase is not the keyword's: fold those back onto the keyword."""
+    return _CANON.get(word.replace("İ", "i").replace("ı", "i").lower(), word)
+
+
 def keyword_counts(kw_col: pd.Series, keep: dict) -> pd.DataFrame:
     rows = {kw: Counter() for kw in list(k.KEYWORDS_V2) + [NO_KW]}
     for name, m in keep.items():
         for kws in kw_col[m].fillna(""):
-            words = [w for w in str(kws).split("|") if w] or [NO_KW]
+            words = sorted({canonical(w) for w in str(kws).split("|") if w}) or [NO_KW]
             for w in words:
                 rows.setdefault(w, Counter())[f"{name}_matching"] += 1
             if len(words) == 1:

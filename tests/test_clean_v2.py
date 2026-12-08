@@ -131,3 +131,11 @@ def test_bot_model_features_match_predict_data_process():
     assert (r["screen_name_length"], r["num_digits_in_screen_name"], r["name_length"], r["num_digits_in_name"]) == (4, 2, 3, 1)
     assert r["screen_name_likelihood"] == 0.4
     assert f.iloc[1]["tweet_freq"] == 10 and f.iloc[1]["verified"] == 1   # age 0 -> 0.1 h
+
+
+def test_keyword_counts_fold_turkish_i_onto_the_keyword():
+    df = pd.DataFrame([tw(1, "us1", kws="AI|Aİ"), tw(2, "us1", kws="agı")])
+    f = c.build_flags(df, {"us1"}, ANALYSIS)
+    kc = c.keyword_counts(df["v2_keywords"], {"all_v2": c.masks(f)["all_v2"]}).set_index("keyword")
+    assert kc.loc["AI", "all_v2_matching"] == 1 and kc.loc["AI", "all_v2_only_this_keyword"] == 1
+    assert kc.loc["AGI", "all_v2_matching"] == 1 and "Aİ" not in kc.index and "agı" not in kc.index
