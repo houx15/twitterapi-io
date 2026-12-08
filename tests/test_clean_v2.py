@@ -19,8 +19,22 @@ def kept(df, m):
     return set(df.loc[m, "id"])
 
 
-def test_same_bot_rule_as_weibo():
-    assert c.BOT_THRESHOLD == 50 and c.BOT_VARIANTS == (20, 10)
+def test_same_bot_rule_as_weibo_and_robustness_is_the_rf_not_a_cutoff():
+    assert c.BOT_THRESHOLD == 50 and c.RF_VARIANTS == ("rf", "rf_nolisted")
+    assert not hasattr(c, "BOT_VARIANTS")
+
+
+def test_rf_variant_drops_scored_bots_only():
+    rows = [tw(1, "us1"), tw(2, "us1"), tw(3, "us2"), tw(4, "us2")]
+    bots = pd.DataFrame({"id": ["1", "3", "4"], "rf_prob": [0.9, 0.2, 0.6], "rf_bot": [True, False, True],
+                         "rf_nolisted_bot": [True, False, False], "is_automated": [False, False, True]})
+    df = pd.DataFrame(rows)
+    f = c.build_flags(df, {"us1", "us2"}, ANALYSIS, bots)
+    m = c.masks(f)
+    assert kept(df, m["main_rf"]) == {"2", "3"}            # tweet 2 has no prediction -> kept
+    assert kept(df, m["main_rf_nolisted"]) == {"2", "3", "4"}
+    assert kept(df, m["main"]) == {"1", "2", "3", "4"}
+    assert list(f["rf_scored"]) == [True, False, True, True] and f["is_automated"].sum() == 1
 
 
 def test_us_is_by_author_id_and_drops_are_classified():
@@ -43,15 +57,14 @@ def test_bot_rule_at_or_above_50_whole_author_day():
     k = kept(df, m["main"])
     assert not k & {str(1000 + i) for i in range(50)}
     assert {str(2000 + i) for i in range(49)} <= k and "3000" in k
-    assert not kept(df, m["main_bot20"]) & {str(2000 + i) for i in range(49)}
     assert m["main_no_bot_filter"].sum() == 100
 
 
 def test_bot_volume_counts_all_tweets_of_the_author_day():
-    # 30 tweets, only 5 show a US string, but the author is US -> all 30 count; >= 20 -> bot at 20
-    rows = [tw(i, "us1", loc="Austin, TX" if i < 5 else "London") for i in range(30)]
+    # 50 tweets, only 5 show a US string, but the author is US -> all 50 count -> bot
+    rows = [tw(i, "us1", loc="Austin, TX" if i < 5 else "London") for i in range(50)]
     df, f, m = run(rows)
-    assert m["main"].sum() == 30 and m["main_bot20"].sum() == 0
+    assert m["main"].sum() == 0 and m["main_no_bot_filter"].sum() == 50
 
 
 def test_steps_add_up():
@@ -98,3 +111,23 @@ def test_us_list_matches_stripped_author_location(tmp_path, monkeypatch):
     monkeypatch.setattr(c, "LOCATION_DIR", loc_dir)
     c.us_list(str(tmp_path / "result.json"), str(merged))
     assert json.load(open(loc_dir / "us_userids_v2.json")) == ["a", "old"]
+
+
+def test_bot_model_features_match_predict_data_process():
+    import bot_model_v2 as b
+    p = pd.DataFrame([{"id": 1, "created_at": "Mon Jun 10 12:00:00 +0000 2024",
+                       "user_created_at": "Mon Jun 10 02:00:00 +0000 2024", "statuses_count": 50,
+                       "followers_count": 9, "friends_count": 2, "verified": None, "screen_name": "ab12",
+                       "name": "A 1"},
+                      {"id": 2, "created_at": "Mon Jun 10 12:00:00 +0000 2024",
+                       "user_created_at": "Mon Jun 10 12:00:00 +0000 2024", "statuses_count": 1,
+                       "followers_count": 0, "friends_count": 0, "verified": True, "screen_name": None,
+                       "name": None}])
+    f = b.features(p, lambda s: len(s) / 10)
+    assert list(f.columns[1:]) == b.FEATS
+    r = f.iloc[0]
+    assert r["tweet_freq"] == 5 and r["followers_growth_rate"] == 0.9 and r["followers_friends_ratio"] == 3
+    assert r["listed_count"] == 0 and r["listed_growth_rate"] == 0 and r["verified"] == 0
+    assert (r["screen_name_length"], r["num_digits_in_screen_name"], r["name_length"], r["num_digits_in_name"]) == (4, 2, 3, 1)
+    assert r["screen_name_likelihood"] == 0.4
+    assert f.iloc[1]["tweet_freq"] == 10 and f.iloc[1]["verified"] == 1   # age 0 -> 0.1 h

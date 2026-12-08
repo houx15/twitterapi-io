@@ -15,7 +15,10 @@ Rules, in order (every tweet is flagged; main sample = all rules pass):
      Dropped tweets are counted by why: empty location / non-US / not sure / never classified.
   3. Bot rule (same as Weibo): an author with >= 50 AI tweets on a date has all their tweets
      on that date removed (Howard & Kollanyi 2016 "high automation": >= 50 posts a day on one
-     topic). Variants: 20, 10, none. Volume is counted over all of the author's tweets that day.
+     topic). Volume is counted over all of the author's tweets that day.
+     Robustness (the previous bot algorithm, not another cutoff): instead of the >= 50 rule, drop
+     tweets the Adroit random forest scores as bot (bot_model_v2.py -> bot_predictions.parquet):
+     main_rf (original model, listed_count = 0) and main_rf_nolisted (retrained without it).
 
 Output (BASE/parquet_clean_v2/):
   main/tweets_{date}.parquet   main sample, same columns as parquet_data_v2 (labelling input)
@@ -44,7 +47,7 @@ from merge_v2 import BASE, LOCATION_DIR, OUT_DIR as MERGED_DIR
 
 CLEAN_DIR = BASE / "parquet_clean_v2"
 BOT_THRESHOLD = 50
-BOT_VARIANTS = (20, 10)
+RF_VARIANTS = ("rf", "rf_nolisted")
 NO_KW = "(no keyword in text)"
 LOCATION_CLASSES = ("us", "empty", "non_us", "not_sure", "unclassified")
 
@@ -60,8 +63,10 @@ def location_class(us_author: pd.Series, location: pd.Series, analysis: Dict[str
     return out
 
 
-def build_flags(df: pd.DataFrame, us_ids: Set[str], analysis: Dict[str, Set[str]]) -> pd.DataFrame:
-    """Pure: df has id, date, author.id, author.location. Returns flags in the same order."""
+def build_flags(df: pd.DataFrame, us_ids: Set[str], analysis: Dict[str, Set[str]],
+                bots: pd.DataFrame = None) -> pd.DataFrame:
+    """Pure: df has id, date, author.id, author.location; bots (optional) has id + {rf}_bot,
+    is_automated. Returns flags in the same order; tweets without a prediction are not bots."""
     f = pd.DataFrame({"id": df["id"].astype(str), "date": df["date"].values,
                       "author.id": df["author.id"].astype(str)}, index=df.index)
     f["dup_id"] = f["id"].duplicated()
@@ -69,16 +74,20 @@ def build_flags(df: pd.DataFrame, us_ids: Set[str], analysis: Dict[str, Set[str]
     f["location_class"] = location_class(f["author.id"].isin(us_ids), df["author.location"], analysis)
     key = f["date"].astype(str) + "|" + f["author.id"]
     f["author_day_posts"] = key.map(key[live].value_counts()).fillna(0).astype(int)
+    b = (bots.assign(id=bots["id"].astype(str)).drop_duplicates("id").set_index("id")
+         if bots is not None else pd.DataFrame())
+    f["rf_scored"] = f["id"].map(b["rf_prob"].notna()).fillna(False).astype(bool) if len(b) else False
+    for col in [f"{v}_bot" for v in RF_VARIANTS] + ["is_automated"]:
+        f[col] = f["id"].map(b[col]).fillna(False).astype(bool) if len(b) else False
     return f
 
 
 def masks(f: pd.DataFrame) -> dict:
     base = ~f["dup_id"]
     us = f["location_class"].eq("us")
-    not_bot = {t: f["author_day_posts"].lt(t) for t in (BOT_THRESHOLD,) + BOT_VARIANTS}
     return {
-        "main": base & us & not_bot[BOT_THRESHOLD],
-        **{f"main_bot{t}": base & us & not_bot[t] for t in BOT_VARIANTS},
+        "main": base & us & f["author_day_posts"].lt(BOT_THRESHOLD),
+        **{f"main_{v}": base & us & ~f[f"{v}_bot"] for v in RF_VARIANTS},
         "main_no_bot_filter": base & us,
         "all_v2": base,
     }
@@ -170,7 +179,12 @@ def run(merged_dir: str = str(MERGED_DIR), out_dir: str = str(CLEAN_DIR), allow_
     df = pd.concat([pd.read_parquet(p, engine="fastparquet").assign(date=p.stem.replace("tweets_", "")) for p in files],
                    ignore_index=True)
     print(f"{len(files)} dates, {len(df)} tweets")
-    f = build_flags(df, us_ids, analysis)
+    bots_path = Path(out_dir) / "bot_predictions.parquet"
+    bots = pd.read_parquet(bots_path, engine="fastparquet") if bots_path.exists() else None
+    if bots is None:
+        print(f"WARNING: {bots_path} missing, RF robustness variants equal main_no_bot_filter")
+    f = build_flags(df, us_ids, analysis, bots)
+    us = f["location_class"].eq("us")
     keep = masks(f)
 
     out = Path(out_dir)
@@ -192,7 +206,7 @@ def run(merged_dir: str = str(MERGED_DIR), out_dir: str = str(CLEAN_DIR), allow_
 
     live = ~f["dup_id"]
     summary = {
-        "params": {"bot_threshold_ge": BOT_THRESHOLD, "bot_variants_ge": list(BOT_VARIANTS),
+        "params": {"bot_threshold_ge": BOT_THRESHOLD, "bot_robustness": "Adroit random forest, prob >= 0.5",
                    "location_strings_stripped_before_matching": True},
         "us_list": str(ids_path),
         "us_list_is_v1_preliminary": ids_path.name == "us_userids.json",
@@ -202,19 +216,30 @@ def run(merged_dir: str = str(MERGED_DIR), out_dir: str = str(CLEAN_DIR), allow_
         "authors_main": int(f.loc[keep["main"], "author.id"].nunique()),
         "author_days_at_or_over_threshold": {
             str(t): int(f.loc[live & f["author_day_posts"].ge(t), ["date", "author.id"]].drop_duplicates().shape[0])
-            for t in (BOT_THRESHOLD,) + BOT_VARIANTS
+            for t in (BOT_THRESHOLD,)
         },
         "author_days_at_or_over_threshold_us": {
             str(t): int(f.loc[live & f["location_class"].eq("us") & f["author_day_posts"].ge(t), ["date", "author.id"]]
                         .drop_duplicates().shape[0])
-            for t in (BOT_THRESHOLD,) + BOT_VARIANTS
+            for t in (BOT_THRESHOLD,)
+        },
+        "bot_model": {
+            "predictions_file": str(bots_path) if bots is not None else None,
+            "us_tweets": int((live & us).sum()),
+            "us_tweets_scored": int((live & us & f["rf_scored"]).sum()),
+            **{f"us_tweets_{v}_bot": int((live & us & f[f"{v}_bot"]).sum()) for v in RF_VARIANTS},
+            "us_tweets_rule50_bot": int((live & us & f["author_day_posts"].ge(BOT_THRESHOLD)).sum()),
+            "us_tweets_rule50_and_rf_bot": int((live & us & f["rf_bot"] & f["author_day_posts"].ge(BOT_THRESHOLD)).sum()),
+            "us_tweets_x_is_automated": int((live & us & f["is_automated"]).sum()),
+            "us_authors_rf_bot": int(f.loc[live & us & f["rf_bot"], "author.id"].nunique()),
+            "us_authors": int(f.loc[live & us, "author.id"].nunique()),
         },
         "max_author_day_posts": int(f.loc[live, "author_day_posts"].max()),
         **git_version(),
     }
     json.dump(summary, open(out / "report" / "summary.json", "w"), indent=2)
     print(st.loc["TOTAL"].to_string())
-    print(json.dumps({key: summary[key] for key in ("variants_total", "author_days_at_or_over_threshold_us",
+    print(json.dumps({key: summary[key] for key in ("variants_total", "author_days_at_or_over_threshold_us", "bot_model",
                                                     "max_author_day_posts", "us_list_is_v1_preliminary")}, indent=2))
 
 
