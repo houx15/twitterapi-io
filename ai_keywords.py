@@ -85,7 +85,9 @@ ADDED_V2 = [kw for kw in NEVER_CRAWLED_V1 if kw not in NOT_ADDED_V2] + [
     "Wenfeng Liang",
 ]
 
-DROPPED_V2 = ["genAI", "Gemini"]
+# genAI was dropped at first, then restored (2026-12-08): V1 holds 18,793 on-topic
+# genAI-only tweets. The supplementary query excluded it as a V1 word, so V1 covers it.
+DROPPED_V2 = ["Gemini"]
 
 KEYWORDS_V2 = [kw for kw in KEYWORDS_V1 if kw not in DROPPED_V2] + ADDED_V2
 

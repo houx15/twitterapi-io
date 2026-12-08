@@ -8,7 +8,7 @@ Per date:
      window start (pre-window tweets from the walk past the window are cut here).
   3. Union, deduped by tweet id (V1 copy wins).
   4. V2 drop rule: a tweet is dropped only if every keyword it matches locally is a
-     dropped word for the way it was collected (V1: genAI, Gemini; supplement: also NVDA,
+     dropped word for the way it was collected (V1: Gemini; supplement: also NVDA,
      see DROPPED_FOR_SOURCE). Tweets with no local keyword match are kept: Twitter
      matched them on something not in `text` (quoted tweet, link, ...), same as in V1.
 Output: parquet_data_v2/tweets_{date}.parquet with the V1 columns plus `source`
@@ -38,8 +38,8 @@ LOCATION_DIR = BASE / "user_location_filter"
 CREATED_AT_FORMAT = "%a %b %d %H:%M:%S +0000 %Y"
 
 # Words that cannot keep a tweet on their own, by why the tweet was collected:
-# - V1 tweets were collected by V1 keywords, so only the V1 words dropped in V2 (genAI,
-#   Gemini) can be a V1 tweet's sole reason. NVDA was never a V1 search term: a V1 tweet
+# - V1 tweets were collected by V1 keywords, so only the V1 words dropped in V2 (Gemini)
+#   can be a V1 tweet's sole reason. NVDA was never a V1 search term: a V1 tweet
 #   that shows NVDA locally was matched by a V1 keyword we cannot see, and is kept.
 # - Supplementary tweets were collected by the supplementary query, which included NVDA
 #   for its first ~60 calls, so NVDA-only supplementary tweets are dropped.

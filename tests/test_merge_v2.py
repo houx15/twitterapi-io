@@ -32,17 +32,17 @@ def test_drop_rule_only_drops_tweets_matching_only_dropped_words():
     v1 = frame([
         tw(1, "Gemini horoscope for today"),          # only dropped word -> dropped
         tw(2, "Gemini vs ChatGPT"),                   # dropped + kept -> kept
-        tw(3, "genAI is everywhere"),                 # only dropped -> dropped
+        tw(3, "genAI is everywhere"),                 # genAI restored -> kept
         tw(4, "great quoted tweet https://t.co/x"),   # no local keyword -> kept (matched elsewhere)
     ])
     supp = frame([tw(5, "$NVDA up 5%"), tw(6, "NVDA and Jensen Huang keynote")])
     r = m.merge_day(v1, supp, DATE, WS)
     ids = set(r["df"]["id"])
-    assert ids == {"2", "4", "6"}
+    assert ids == {"2", "3", "4", "6"}
     c = r["counts"]
-    assert c["dropped_only_dropped_words"] == 3
-    assert c["dropped_by_word"] == {"genAI": 1, "Gemini": 1, "NVDA": 1}
-    assert c["dropped_by_source"] == {"v1": 2, "supplement": 1}
+    assert c["dropped_only_dropped_words"] == 2
+    assert c["dropped_by_word"] == {"Gemini": 1, "NVDA": 1}
+    assert c["dropped_by_source"] == {"v1": 1, "supplement": 1}
     assert c["kept_no_local_keyword"] == 1
 
 
