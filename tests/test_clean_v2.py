@@ -77,3 +77,24 @@ def test_keyword_counts_include_no_keyword_row_and_zero_keywords():
     assert kc.loc["ChatGPT", "all_v2_matching"] == 2 and kc.loc["ChatGPT", "all_v2_only_this_keyword"] == 1
     assert kc.loc[c.NO_KW, "all_v2_matching"] == 2 and kc.loc[c.NO_KW, "main_matching"] == 1
     assert set(c.k.KEYWORDS_V2) <= set(kc.index) and "genAI" in kc.index and "Gemini" not in kc.index
+
+
+def test_location_strings_are_stripped_before_matching():
+    # V1 bug: lists hold stripped strings, matching used the raw one -> "Austin, TX " was never US
+    df, f, m = run([tw(1, "x", loc="  Austin, TX "), tw(2, "y", loc="London "), tw(3, "z", loc=" the moon"),
+                    tw(4, "w", loc="   ")], us_ids=())
+    assert list(f["location_class"]) == ["unclassified", "non_us", "not_sure", "empty"]
+
+
+def test_us_list_matches_stripped_author_location(tmp_path, monkeypatch):
+    import json
+    loc_dir, merged = tmp_path / "loc", tmp_path / "merged"
+    loc_dir.mkdir(); merged.mkdir()
+    json.dump({"us": ["Austin, TX"], "non_us": [], "not_sure": [], "undecided": []}, open(loc_dir / "us_user_analysis.json", "w"))
+    json.dump(["old"], open(loc_dir / "us_userids.json", "w"))
+    json.dump({"us": [], "non_us": [], "not_sure": []}, open(tmp_path / "result.json", "w"))
+    pd.DataFrame({"author.id": ["a", "b", "c"], "author.location": ["Austin, TX ", " London", None]}).to_parquet(
+        merged / "tweets_2024-06-10.parquet", engine="fastparquet", index=False)
+    monkeypatch.setattr(c, "LOCATION_DIR", loc_dir)
+    c.us_list(str(tmp_path / "result.json"), str(merged))
+    assert json.load(open(loc_dir / "us_userids_v2.json")) == ["a", "old"]

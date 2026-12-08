@@ -9,6 +9,9 @@ Rules, in order (every tweet is flagged; main sample = all rules pass):
      classified US (rules + gpt-5-mini, bot-detection/non_us_user_analysis.py + llm_analysis.py).
      V2 list = V1 us_userids.json + authors in the V2 data whose location string is US under
      us_user_analysis_v2.json (V1 strings + the strings classified by location_v2.py).
+     Location strings are stripped before matching. V1 did not: user_location_filter.py export
+     strips the strings it classifies, but generate_us_userids matched the raw string, so an
+     author whose location was "USA " or "NYC " (surrounding spaces) was never US.
      Dropped tweets are counted by why: empty location / non-US / not sure / never classified.
   3. Bot rule (same as Weibo): an author with >= 50 AI tweets on a date has all their tweets
      on that date removed (Howard & Kollanyi 2016 "high automation": >= 50 posts a day on one
@@ -48,11 +51,11 @@ LOCATION_CLASSES = ("us", "empty", "non_us", "not_sure", "unclassified")
 
 def location_class(us_author: pd.Series, location: pd.Series, analysis: Dict[str, Set[str]]) -> pd.Series:
     """us if the author is on the US list; otherwise why not, from the tweet's location string."""
-    loc = location.fillna("").astype(str)
+    loc = location.fillna("").astype(str).str.strip()
     out = pd.Series("unclassified", index=loc.index, dtype=object)
     out[loc.isin(analysis["not_sure"])] = "not_sure"
     out[loc.isin(analysis["non_us"])] = "non_us"
-    out[loc.str.strip().eq("")] = "empty"
+    out[loc.eq("")] = "empty"
     out[us_author.values] = "us"
     return out
 
@@ -133,7 +136,7 @@ def us_list(result: str, merged_dir: str = str(MERGED_DIR)):
     n_v1 = len(ids)
     for p in sorted(Path(merged_dir).glob("tweets_*.parquet")):
         df = pd.read_parquet(p, columns=["author.id", "author.location"], engine="fastparquet")
-        ids.update(df.loc[df["author.location"].notna() & df["author.location"].isin(us_locs), "author.id"].astype(str))
+        ids.update(df.loc[df["author.location"].fillna("").astype(str).str.strip().isin(us_locs), "author.id"].astype(str))
     json.dump(v2, open(LOCATION_DIR / "us_user_analysis_v2.json", "w"), ensure_ascii=False)
     json.dump(sorted(ids), open(LOCATION_DIR / "us_userids_v2.json", "w"))
     print(f"US location strings: V1 {len(v1['us'])} -> V2 {len(us_locs)}; US authors: V1 {n_v1} -> V2 {len(ids)}")
@@ -189,7 +192,8 @@ def run(merged_dir: str = str(MERGED_DIR), out_dir: str = str(CLEAN_DIR), allow_
 
     live = ~f["dup_id"]
     summary = {
-        "params": {"bot_threshold_ge": BOT_THRESHOLD, "bot_variants_ge": list(BOT_VARIANTS)},
+        "params": {"bot_threshold_ge": BOT_THRESHOLD, "bot_variants_ge": list(BOT_VARIANTS),
+                   "location_strings_stripped_before_matching": True},
         "us_list": str(ids_path),
         "us_list_is_v1_preliminary": ids_path.name == "us_userids.json",
         "dates": len(files),
