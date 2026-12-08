@@ -5,6 +5,10 @@ Mirrors youth-analysis/ai_weibo_clean_v2.py so the two platforms are cleaned the
 Rules, in order (every tweet is flagged; main sample = all rules pass):
   1. ID dedup: merge_v2 already dedups V1 + supplement by tweet id within each date; a tweet
      can only be on its own date, and the cross-date check here records that (expected 0).
+  1b. Keyword in text: drop tweets whose text matches no V2 keyword (v2_keywords empty). The
+     search API also matches usernames, display names and link/card text, so these are mostly
+     off-topic (checked 2026-12-08: 34% keyword in username, samples about iPhones, sports).
+     V1 kept and labelled them; Weibo posts always carry the keyword in the text.
   2. US authors (as V1): an author is US if any of their tweets carries a location string
      classified US (rules + gpt-5-mini, bot-detection/non_us_user_analysis.py + llm_analysis.py).
      V2 list = V1 us_userids.json + authors in the V2 data whose location string is US under
@@ -15,7 +19,7 @@ Rules, in order (every tweet is flagged; main sample = all rules pass):
      Dropped tweets are counted by why: empty location / non-US / not sure / never classified.
   3. Bot rule (same as Weibo): an author with >= 50 AI tweets on a date has all their tweets
      on that date removed (Howard & Kollanyi 2016 "high automation": >= 50 posts a day on one
-     topic). Volume is counted over all of the author's tweets that day.
+     topic). Volume is counted over all of the author's tweets that day that pass 1 and 1b.
      Robustness (the previous bot algorithm, not another cutoff): instead of the >= 50 rule, drop
      tweets the Adroit random forest scores as bot (bot_model_v2.py -> bot_predictions.parquet):
      main_rf (original model, listed_count = 0) and main_rf_nolisted (retrained without it).
@@ -65,12 +69,13 @@ def location_class(us_author: pd.Series, location: pd.Series, analysis: Dict[str
 
 def build_flags(df: pd.DataFrame, us_ids: Set[str], analysis: Dict[str, Set[str]],
                 bots: pd.DataFrame = None) -> pd.DataFrame:
-    """Pure: df has id, date, author.id, author.location; bots (optional) has id + {rf}_bot,
+    """Pure: df has id, date, author.id, author.location, v2_keywords; bots (optional) has id + {rf}_bot,
     is_automated. Returns flags in the same order; tweets without a prediction are not bots."""
     f = pd.DataFrame({"id": df["id"].astype(str), "date": df["date"].values,
                       "author.id": df["author.id"].astype(str)}, index=df.index)
     f["dup_id"] = f["id"].duplicated()
-    live = ~f["dup_id"]
+    f["has_keyword"] = df["v2_keywords"].fillna("").astype(str).str.strip().ne("").values
+    live = ~f["dup_id"] & f["has_keyword"]
     f["location_class"] = location_class(f["author.id"].isin(us_ids), df["author.location"], analysis)
     key = f["date"].astype(str) + "|" + f["author.id"]
     f["author_day_posts"] = key.map(key[live].value_counts()).fillna(0).astype(int)
@@ -83,26 +88,30 @@ def build_flags(df: pd.DataFrame, us_ids: Set[str], analysis: Dict[str, Set[str]
 
 
 def masks(f: pd.DataFrame) -> dict:
-    base = ~f["dup_id"]
+    base = ~f["dup_id"] & f["has_keyword"]
     us = f["location_class"].eq("us")
     return {
         "main": base & us & f["author_day_posts"].lt(BOT_THRESHOLD),
         **{f"main_{v}": base & us & ~f[f"{v}_bot"] for v in RF_VARIANTS},
         "main_no_bot_filter": base & us,
-        "all_v2": base,
+        "all_v2_with_keyword": base,
+        "all_v2": ~f["dup_id"],
     }
 
 
 def steps(f: pd.DataFrame, merge_report: dict = None) -> pd.DataFrame:
     g = f["date"]
-    base = ~f["dup_id"]
+    dedup = ~f["dup_id"]
+    base = dedup & f["has_keyword"]
     out = pd.DataFrame(index=sorted(g.unique()))
     if merge_report is not None:
         out["v1_rows"] = pd.Series({d: merge_report[d]["v1_rows"] for d in out.index})
         out["supplement_added"] = pd.Series({d: merge_report[d]["final_by_source"].get("supplement", 0) for d in out.index})
         out["dropped_only_dropped_words"] = pd.Series({d: merge_report[d]["dropped_only_dropped_words"] for d in out.index})
     out["merged"] = g.value_counts()
-    out["after_cross_date_id_dedup"] = base.groupby(g).sum()
+    out["after_cross_date_id_dedup"] = dedup.groupby(g).sum()
+    out["dropped_no_keyword_in_text"] = (dedup & ~f["has_keyword"]).groupby(g).sum()
+    out["after_keyword_in_text"] = base.groupby(g).sum()
     for c in LOCATION_CLASSES[1:]:
         out[f"dropped_location_{c}"] = (base & f["location_class"].eq(c)).groupby(g).sum()
     us = base & f["location_class"].eq("us")
@@ -213,7 +222,7 @@ def run(merged_dir: str = str(MERGED_DIR), out_dir: str = str(CLEAN_DIR), allow_
     keyword_counts(df["v2_keywords"], {"all_v2": keep["all_v2"], "main": keep["main"]}).to_csv(
         out / "report" / "per_keyword.csv", index=False)
 
-    live = ~f["dup_id"]
+    live = ~f["dup_id"] & f["has_keyword"]
     summary = {
         "params": {"bot_threshold_ge": BOT_THRESHOLD, "bot_robustness": "Adroit random forest, prob >= 0.5",
                    "location_strings_stripped_before_matching": True},

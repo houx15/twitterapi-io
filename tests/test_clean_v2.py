@@ -74,7 +74,8 @@ def test_steps_add_up():
     rep = {"2024-06-10": {"v1_rows": 60, "final_by_source": {"supplement": 2}, "dropped_only_dropped_words": 7}}
     t = c.steps(f, rep).loc["TOTAL"]
     assert (t["v1_rows"], t["supplement_added"], t["dropped_only_dropped_words"]) == (60, 2, 7)
-    assert t["merged"] == t["after_cross_date_id_dedup"] == 55
+    assert t["merged"] == t["after_cross_date_id_dedup"] == t["after_keyword_in_text"] == 55
+    assert t["dropped_no_keyword_in_text"] == 0
     assert (t["dropped_location_empty"], t["dropped_location_non_us"], t["dropped_location_not_sure"],
             t["dropped_location_unclassified"]) == (1, 1, 1, 1)
     assert t["after_us_filter"] == 51 and t["dropped_bot"] == 50
@@ -88,7 +89,7 @@ def test_keyword_counts_include_no_keyword_row_and_zero_keywords():
     m = c.masks(f)
     kc = c.keyword_counts(df["v2_keywords"], {"all_v2": m["all_v2"], "main": m["main"]}).set_index("keyword")
     assert kc.loc["ChatGPT", "all_v2_matching"] == 2 and kc.loc["ChatGPT", "all_v2_only_this_keyword"] == 1
-    assert kc.loc[c.NO_KW, "all_v2_matching"] == 2 and kc.loc[c.NO_KW, "main_matching"] == 1
+    assert kc.loc[c.NO_KW, "all_v2_matching"] == 2 and kc.loc[c.NO_KW, "main_matching"] == 0
     assert set(c.k.KEYWORDS_V2) <= set(kc.index) and "genAI" in kc.index and "Gemini" not in kc.index
 
 
@@ -139,3 +140,14 @@ def test_keyword_counts_fold_turkish_i_onto_the_keyword():
     kc = c.keyword_counts(df["v2_keywords"], {"all_v2": c.masks(f)["all_v2"]}).set_index("keyword")
     assert kc.loc["AI", "all_v2_matching"] == 1 and kc.loc["AI", "all_v2_only_this_keyword"] == 1
     assert kc.loc["AGI", "all_v2_matching"] == 1 and "Aİ" not in kc.index and "agı" not in kc.index
+
+
+def test_tweets_without_keyword_in_text_are_dropped_and_not_counted_as_ai_posts():
+    # 49 keyword tweets + 5 without keyword for the same author-day: 49 < 50 -> not a bot
+    rows = [tw(i, "us1") for i in range(49)] + [tw(100 + i, "us1", kws=k) for i, k in enumerate(["", None, "", " ", ""])]
+    df, f, m = run(rows)
+    assert m["main"].sum() == 49 and m["all_v2"].sum() == 54 and m["all_v2_with_keyword"].sum() == 49
+    t = c.steps(f).loc["TOTAL"]
+    assert t["dropped_no_keyword_in_text"] == 5 and t["after_keyword_in_text"] == 49 and t["after_bot_filter_main"] == 49
+    assert (t["after_keyword_in_text"] - t[[f"dropped_location_{x}" for x in c.LOCATION_CLASSES[1:]]].sum()
+            == t["after_us_filter"])
