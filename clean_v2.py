@@ -17,12 +17,12 @@ Rules, in order (every tweet is flagged; main sample = all rules pass):
      strips the strings it classifies, but generate_us_userids matched the raw string, so an
      author whose location was "USA " or "NYC " (surrounding spaces) was never US.
      Dropped tweets are counted by why: empty location / non-US / not sure / never classified.
-  3. Bot rule (same as Weibo): an author with >= 50 AI tweets on a date has all their tweets
-     on that date removed (Howard & Kollanyi 2016 "high automation": >= 50 posts a day on one
-     topic). Volume is counted over all of the author's tweets that day that pass 1 and 1b.
-     Robustness (the previous bot algorithm, not another cutoff): instead of the >= 50 rule, drop
-     tweets the Adroit random forest scores as bot (bot_model_v2.py -> bot_predictions.parquet):
-     main_rf (original model, listed_count = 0) and main_rf_nolisted (retrained without it).
+  3. Bot filter (user decision 2026-12-09): main = drop tweets the Adroit random forest scores
+     as bot (bot_model_v2.py -> bot_predictions.parquet; original model, listed_count = 0).
+     Robustness: main_rule50 = instead drop every tweet of an author-date with >= 50 AI tweets
+     (Howard & Kollanyi 2016; the rule Weibo uses, as Weibo has no such classifier), counted
+     over the author's tweets that day that pass 1 and 1b; main_rf_nolisted = the model
+     retrained without listed_count; main_no_bot_filter.
 
 Output (BASE/parquet_clean_v2/):
   main/tweets_{date}.parquet   main sample, same columns as parquet_data_v2 (labelling input)
@@ -91,8 +91,9 @@ def masks(f: pd.DataFrame) -> dict:
     base = ~f["dup_id"] & f["has_keyword"]
     us = f["location_class"].eq("us")
     return {
-        "main": base & us & f["author_day_posts"].lt(BOT_THRESHOLD),
-        **{f"main_{v}": base & us & ~f[f"{v}_bot"] for v in RF_VARIANTS},
+        "main": base & us & ~f["rf_bot"],
+        "main_rule50": base & us & f["author_day_posts"].lt(BOT_THRESHOLD),
+        "main_rf_nolisted": base & us & ~f["rf_nolisted_bot"],
         "main_no_bot_filter": base & us,
         "all_v2_with_keyword": base,
         "all_v2": ~f["dup_id"],
@@ -116,8 +117,8 @@ def steps(f: pd.DataFrame, merge_report: dict = None) -> pd.DataFrame:
         out[f"dropped_location_{c}"] = (base & f["location_class"].eq(c)).groupby(g).sum()
     us = base & f["location_class"].eq("us")
     out["after_us_filter"] = us.groupby(g).sum()
-    out["dropped_bot"] = (us & f["author_day_posts"].ge(BOT_THRESHOLD)).groupby(g).sum()
-    out["after_bot_filter_main"] = (us & f["author_day_posts"].lt(BOT_THRESHOLD)).groupby(g).sum()
+    out["dropped_bot"] = (us & f["rf_bot"]).groupby(g).sum()
+    out["after_bot_filter_main"] = (us & ~f["rf_bot"]).groupby(g).sum()
     out = out.fillna(0).astype(int)
     out.loc["TOTAL"] = out.sum()
     return out
@@ -200,7 +201,7 @@ def run(merged_dir: str = str(MERGED_DIR), out_dir: str = str(CLEAN_DIR), allow_
     bots_path = Path(out_dir) / "bot_predictions.parquet"
     bots = pd.read_parquet(bots_path, engine="fastparquet") if bots_path.exists() else None
     if bots is None:
-        print(f"WARNING: {bots_path} missing, RF robustness variants equal main_no_bot_filter")
+        raise FileNotFoundError(f"{bots_path} missing: the main bot filter needs the random-forest predictions")
     f = build_flags(df, us_ids, analysis, bots)
     us = f["location_class"].eq("us")
     keep = masks(f)
@@ -224,7 +225,7 @@ def run(merged_dir: str = str(MERGED_DIR), out_dir: str = str(CLEAN_DIR), allow_
 
     live = ~f["dup_id"] & f["has_keyword"]
     summary = {
-        "params": {"bot_threshold_ge": BOT_THRESHOLD, "bot_robustness": "Adroit random forest, prob >= 0.5",
+        "params": {"bot_threshold_ge": BOT_THRESHOLD, "bot_main": "Adroit random forest, prob >= 0.5", "bot_robustness": "rule >= 50 AI tweets per author-day",
                    "location_strings_stripped_before_matching": True},
         "us_list": str(ids_path),
         "us_list_is_v1_preliminary": ids_path.name == "us_userids.json",

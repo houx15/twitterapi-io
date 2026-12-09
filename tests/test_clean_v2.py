@@ -19,9 +19,11 @@ def kept(df, m):
     return set(df.loc[m, "id"])
 
 
-def test_same_bot_rule_as_weibo_and_robustness_is_the_rf_not_a_cutoff():
+def test_main_bot_filter_is_the_rf_and_rule50_is_the_robustness_variant():
     assert c.BOT_THRESHOLD == 50 and c.RF_VARIANTS == ("rf", "rf_nolisted")
     assert not hasattr(c, "BOT_VARIANTS")
+    m = c.masks(c.build_flags(pd.DataFrame([tw(1, "us1")]), {"us1"}, ANALYSIS))
+    assert set(m) == {"main", "main_rule50", "main_rf_nolisted", "main_no_bot_filter", "all_v2_with_keyword", "all_v2"}
 
 
 def test_rf_variant_drops_scored_bots_only():
@@ -31,9 +33,9 @@ def test_rf_variant_drops_scored_bots_only():
     df = pd.DataFrame(rows)
     f = c.build_flags(df, {"us1", "us2"}, ANALYSIS, bots)
     m = c.masks(f)
-    assert kept(df, m["main_rf"]) == {"2", "3"}            # tweet 2 has no prediction -> kept
+    assert kept(df, m["main"]) == {"2", "3"}               # RF is the main filter; tweet 2 has no prediction -> kept
     assert kept(df, m["main_rf_nolisted"]) == {"2", "3", "4"}
-    assert kept(df, m["main"]) == {"1", "2", "3", "4"}
+    assert kept(df, m["main_rule50"]) == {"1", "2", "3", "4"}
     assert list(f["rf_scored"]) == [True, False, True, True] and f["is_automated"].sum() == 1
 
 
@@ -54,7 +56,7 @@ def test_bot_rule_at_or_above_50_whole_author_day():
     rows = ([tw(1000 + i, "bot") for i in range(50)] + [tw(2000 + i, "ok") for i in range(49)]
             + [tw(3000, "bot", date="2024-06-20")])
     df, f, m = run(rows)
-    k = kept(df, m["main"])
+    k = kept(df, m["main_rule50"])
     assert not k & {str(1000 + i) for i in range(50)}
     assert {str(2000 + i) for i in range(49)} <= k and "3000" in k
     assert m["main_no_bot_filter"].sum() == 100
@@ -64,13 +66,17 @@ def test_bot_volume_counts_all_tweets_of_the_author_day():
     # 50 tweets, only 5 show a US string, but the author is US -> all 50 count -> bot
     rows = [tw(i, "us1", loc="Austin, TX" if i < 5 else "London") for i in range(50)]
     df, f, m = run(rows)
-    assert m["main"].sum() == 0 and m["main_no_bot_filter"].sum() == 50
+    assert m["main_rule50"].sum() == 0 and m["main_no_bot_filter"].sum() == 50
 
 
 def test_steps_add_up():
     rows = ([tw(1, "us1"), tw(2, "x", loc=""), tw(3, "z", loc="London"), tw(4, "w", loc="the moon"),
              tw(5, "v", loc="Narnia")] + [tw(100 + i, "bot") for i in range(50)])
-    df, f, m = run(rows)
+    df = pd.DataFrame(rows)
+    ids = [str(100 + i) for i in range(50)]
+    bots = pd.DataFrame({"id": ids, "rf_prob": 0.9, "rf_bot": True, "rf_nolisted_bot": True, "is_automated": False})
+    f = c.build_flags(df, {"us1", "us2", "bot", "ok"}, ANALYSIS, bots)
+    m = c.masks(f)
     rep = {"2024-06-10": {"v1_rows": 60, "final_by_source": {"supplement": 2}, "dropped_only_dropped_words": 7}}
     t = c.steps(f, rep).loc["TOTAL"]
     assert (t["v1_rows"], t["supplement_added"], t["dropped_only_dropped_words"]) == (60, 2, 7)
@@ -79,7 +85,7 @@ def test_steps_add_up():
     assert (t["dropped_location_empty"], t["dropped_location_non_us"], t["dropped_location_not_sure"],
             t["dropped_location_unclassified"]) == (1, 1, 1, 1)
     assert t["after_us_filter"] == 51 and t["dropped_bot"] == 50
-    assert t["after_bot_filter_main"] == m["main"].sum() == 1
+    assert t["after_bot_filter_main"] == m["main"].sum() == 1 and m["main_rule50"].sum() == 1
 
 
 def test_keyword_counts_include_no_keyword_row_and_zero_keywords():
